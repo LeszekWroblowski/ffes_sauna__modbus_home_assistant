@@ -104,7 +104,8 @@ class _ModbusHandler(socketserver.BaseRequestHandler):
 
                 if function == 3:
                     values = [0] * count
-                    values[const.REG_TEMPERATURE_ACTUAL] = 22
+                    values[const.REG_TEMPERATURE_ACTUAL] = self.server.temp1_raw
+                    values[const.REG_TEMP2_ACTUAL] = self.server.temp2_raw
                     values[const.REG_TEMPERATURE_SET] = 80
                     values[const.REG_SAUNA_PROFILE] = 2
                     values[const.REG_CONTROLLER_MODEL] = 2
@@ -151,6 +152,8 @@ class CoordinatorRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         self.server.drop_next_request = False
+        self.server.temp1_raw = 22
+        self.server.temp2_raw = 20
         self.coordinator = coordinator_module.FFESSaunaCoordinator(
             HassStub(),
             "127.0.0.1",
@@ -174,6 +177,13 @@ class CoordinatorRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self._read_snapshot()
         self.assertIsNotNone(self.coordinator._client)
         self.assertTrue(self.coordinator._client.connected)
+
+    async def test_negative_signed_int16_temperatures_decoded(self) -> None:
+        self.server.temp1_raw = 0xFFFF  # -1 °C
+        self.server.temp2_raw = 0xFFEC  # -20 °C
+        data = await self.coordinator._async_update_data()
+        self.assertEqual(data["temperature_actual"], -1)
+        self.assertEqual(data["temperature_2_actual"], -20)
 
     async def test_broken_pipe_reconnects_immediately_on_read(self) -> None:
         await self._read_snapshot()

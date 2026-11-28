@@ -46,6 +46,7 @@ from .const import (
     REG_SAUNA_PROFILE,
     REG_SERVER_CONNECTION,
     REG_SESSION_TIME,
+    REG_TEMP2_ACTUAL,
     REG_TEMPERATURE_ACTUAL,
     REG_TEMPERATURE_SET,
     REG_VAPORIZER_HUMIDITY,
@@ -63,6 +64,11 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 _ResultT = TypeVar("_ResultT")
+
+
+def _to_signed_int16(value: int) -> int:
+    """Convert an unsigned 16-bit Modbus register value to a signed int16."""
+    return value - 0x10000 if value >= 0x8000 else value
 
 # Detect pymodbus version to use correct parameter names
 # v3.0-3.9: uses slave= parameter
@@ -285,9 +291,10 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("  REG[5] SESSION_TIME (registers[4]): %s", registers[4] if len(registers) > 4 else "N/A")
             _LOGGER.debug("  REG[20] CONTROLLER_STATUS (registers[19]): %s", registers[19] if len(registers) > 19 else "N/A")
 
-            # Parse temperature values
+            # Parse temperature values (TEMP1/TEMP2 are signed int16, range -20..+125 °C)
             data["temperature_set"] = registers[REG_TEMPERATURE_SET]
-            data["temperature_actual"] = registers[REG_TEMPERATURE_ACTUAL]
+            data["temperature_actual"] = _to_signed_int16(registers[REG_TEMPERATURE_ACTUAL])
+            data["temperature_2_actual"] = _to_signed_int16(registers[REG_TEMP2_ACTUAL])
             
             # Parse profile
             profile_num = registers[REG_SAUNA_PROFILE]
