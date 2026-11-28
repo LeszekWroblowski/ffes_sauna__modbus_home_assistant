@@ -12,13 +12,13 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, UnitOfTemperature, UnitOfTime
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfInformation, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, MODEL_AROMA, MODEL_FAN
 from .coordinator import FFESSaunaCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -29,6 +29,7 @@ class FFESSaunaSensorDescription(SensorEntityDescription):
     """Class describing FFES Sauna sensor entities."""
 
     value_fn: Callable[[dict], StateType] | None = None
+    supported_fn: Callable[[int], bool] | None = None
 
 
 SENSORS: tuple[FFESSaunaSensorDescription, ...] = (
@@ -69,6 +70,7 @@ SENSORS: tuple[FFESSaunaSensorDescription, ...] = (
         icon="mdi:fan",
         native_unit_of_measurement=UnitOfTime.MINUTES,
         value_fn=lambda data: data.get("ventilation_time"),
+        supported_fn=lambda model: model == 0 or bool(model & MODEL_FAN),
     ),
     FFESSaunaSensorDescription(
         key="status",
@@ -100,12 +102,35 @@ SENSORS: tuple[FFESSaunaSensorDescription, ...] = (
         icon="mdi:flower",
         native_unit_of_measurement=PERCENTAGE,
         value_fn=lambda data: data.get("aromatherapy"),
+        supported_fn=lambda model: model == 0 or bool(model & MODEL_AROMA),
     ),
     FFESSaunaSensorDescription(
         key="software_version",
         name="Software Version",
         icon="mdi:information",
+        entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda data: data.get("software_version"),
+    ),
+    FFESSaunaSensorDescription(
+        key="module_uptime",
+        name="Module Uptime",
+        icon="mdi:clock-outline",
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda data: data.get("module_uptime_minutes"),
+    ),
+    FFESSaunaSensorDescription(
+        key="module_free_memory",
+        name="Module Free Memory",
+        icon="mdi:memory",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfInformation.KIBIBYTES,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda data: data.get("module_free_heap_kb"),
     ),
 )
 
@@ -140,6 +165,9 @@ class FFESSaunaSensor(CoordinatorEntity[FFESSaunaCoordinator], SensorEntity):
         super().__init__(coordinator)
         self.entity_description = description
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
+        if description.supported_fn is not None:
+            model = int(coordinator.data.get("controller_model", 0))
+            self._attr_entity_registry_enabled_default = description.supported_fn(model)
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
             "name": entry.data["name"],

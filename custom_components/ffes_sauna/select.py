@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -15,6 +16,8 @@ from .const import (
     PROFILE_NAMES,
     PROFILE_NAME_TO_NUMBER,
     REG_SAUNA_PROFILE,
+    STATUS_OFF,
+    STATUS_STBY,
 )
 from .coordinator import FFESSaunaCoordinator
 
@@ -82,13 +85,19 @@ class FFESSaunaProfileSelect(CoordinatorEntity[FFESSaunaCoordinator], SelectEnti
         )
 
         if profile_name is None:
-            _LOGGER.error("Invalid profile option: %s", option)
-            return
+            raise HomeAssistantError(f"Invalid profile option: {option}")
 
         supported_profiles = self.coordinator.data.get("supported_profiles")
         if supported_profiles and profile_name not in supported_profiles:
-            _LOGGER.error("Profile %s is not supported by controller model", profile_name)
-            return
+            raise HomeAssistantError(
+                f"Profile {profile_name} is not supported by controller model"
+            )
+
+        controller_status = self.coordinator.data.get("controller_status")
+        if controller_status not in (STATUS_OFF, STATUS_STBY):
+            raise HomeAssistantError(
+                "Profile can only be changed when the sauna is Off or Standby."
+            )
 
         profile_num = PROFILE_NAME_TO_NUMBER[profile_name]
 

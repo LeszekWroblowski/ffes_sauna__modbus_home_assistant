@@ -15,6 +15,12 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     DOMAIN,
+    MAX_SESSION_MINUTES,
+    MODEL_AROMA,
+    MODEL_FAN,
+    MODEL_IR_CPIR,
+    MODEL_STEAM_BATH,
+    MODEL_WET,
     REG_AROMA_SET_VALUE,
     REG_CPIR_G1_POWER,
     REG_CPIR_G2_POWER,
@@ -23,6 +29,7 @@ from .const import (
     REG_SESSION_TIME,
     REG_VAPORIZER_HUMIDITY,
     REG_VENTILATION_TIME,
+    minutes_to_hhmm,
 )
 from .coordinator import FFESSaunaCoordinator
 
@@ -35,6 +42,7 @@ class FFESSaunaNumberDescription(NumberEntityDescription):
 
     value_fn: Callable[[dict], float | None] | None = None
     set_value_fn: Callable[[FFESSaunaCoordinator, float], Any] | None = None
+    supported_fn: Callable[[int], bool] | None = None
 
 
 NUMBERS: tuple[FFESSaunaNumberDescription, ...] = (
@@ -43,26 +51,27 @@ NUMBERS: tuple[FFESSaunaNumberDescription, ...] = (
         name="Session Time",
         icon="mdi:timer",
         native_min_value=1,
-        native_max_value=2000,
+        native_max_value=MAX_SESSION_MINUTES,
         native_step=5,
         native_unit_of_measurement=UnitOfTime.MINUTES,
         value_fn=lambda data: data.get("session_time"),
         set_value_fn=lambda coord, value: coord.async_write_register(
-            REG_SESSION_TIME, int(value)
+            REG_SESSION_TIME, minutes_to_hhmm(int(value))
         ),
     ),
     FFESSaunaNumberDescription(
         key="ventilation_time",
         name="Ventilation Time",
         icon="mdi:fan",
-        native_min_value=1,
-        native_max_value=2000,
+        native_min_value=0,
+        native_max_value=MAX_SESSION_MINUTES,
         native_step=5,
         native_unit_of_measurement=UnitOfTime.MINUTES,
         value_fn=lambda data: data.get("ventilation_time"),
         set_value_fn=lambda coord, value: coord.async_write_register(
-            REG_VENTILATION_TIME, int(value)
+            REG_VENTILATION_TIME, minutes_to_hhmm(int(value))
         ),
+        supported_fn=lambda model: model == 0 or bool(model & MODEL_FAN),
     ),
     FFESSaunaNumberDescription(
         key="aromatherapy",
@@ -76,6 +85,7 @@ NUMBERS: tuple[FFESSaunaNumberDescription, ...] = (
         set_value_fn=lambda coord, value: coord.async_write_register(
             REG_AROMA_SET_VALUE, int(value)
         ),
+        supported_fn=lambda model: model == 0 or bool(model & MODEL_AROMA),
     ),
     FFESSaunaNumberDescription(
         key="humidity_target",
@@ -89,12 +99,13 @@ NUMBERS: tuple[FFESSaunaNumberDescription, ...] = (
         set_value_fn=lambda coord, value: coord.async_write_register(
             REG_VAPORIZER_HUMIDITY, int(value)
         ),
+        supported_fn=lambda model: model == 0 or bool(model & (MODEL_WET | MODEL_STEAM_BATH)),
     ),
     FFESSaunaNumberDescription(
         key="cpir_g1_power",
         name="CPIR Group 1 Power",
         icon="mdi:lightbulb",
-        native_min_value=1,
+        native_min_value=0,
         native_max_value=100,
         native_step=5,
         native_unit_of_measurement=PERCENTAGE,
@@ -102,12 +113,13 @@ NUMBERS: tuple[FFESSaunaNumberDescription, ...] = (
         set_value_fn=lambda coord, value: coord.async_write_register(
             REG_CPIR_G1_POWER, int(value)
         ),
+        supported_fn=lambda model: model == 0 or bool(model & MODEL_IR_CPIR),
     ),
     FFESSaunaNumberDescription(
         key="cpir_g2_power",
         name="CPIR Group 2 Power",
         icon="mdi:lightbulb",
-        native_min_value=1,
+        native_min_value=0,
         native_max_value=100,
         native_step=5,
         native_unit_of_measurement=PERCENTAGE,
@@ -115,12 +127,13 @@ NUMBERS: tuple[FFESSaunaNumberDescription, ...] = (
         set_value_fn=lambda coord, value: coord.async_write_register(
             REG_CPIR_G2_POWER, int(value)
         ),
+        supported_fn=lambda model: model == 0 or bool(model & MODEL_IR_CPIR),
     ),
     FFESSaunaNumberDescription(
         key="cpir_g3_power",
         name="CPIR Group 3 Power",
         icon="mdi:lightbulb",
-        native_min_value=1,
+        native_min_value=0,
         native_max_value=100,
         native_step=5,
         native_unit_of_measurement=PERCENTAGE,
@@ -128,12 +141,13 @@ NUMBERS: tuple[FFESSaunaNumberDescription, ...] = (
         set_value_fn=lambda coord, value: coord.async_write_register(
             REG_CPIR_G3_POWER, int(value)
         ),
+        supported_fn=lambda model: model == 0 or bool(model & MODEL_IR_CPIR),
     ),
     FFESSaunaNumberDescription(
         key="cpir_g4_power",
         name="CPIR Group 4 Power",
         icon="mdi:lightbulb",
-        native_min_value=1,
+        native_min_value=0,
         native_max_value=100,
         native_step=5,
         native_unit_of_measurement=PERCENTAGE,
@@ -141,6 +155,7 @@ NUMBERS: tuple[FFESSaunaNumberDescription, ...] = (
         set_value_fn=lambda coord, value: coord.async_write_register(
             REG_CPIR_G4_POWER, int(value)
         ),
+        supported_fn=lambda model: model == 0 or bool(model & MODEL_IR_CPIR),
     ),
 )
 
@@ -175,6 +190,9 @@ class FFESSaunaNumber(CoordinatorEntity[FFESSaunaCoordinator], NumberEntity):
         super().__init__(coordinator)
         self.entity_description = description
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
+        if description.supported_fn is not None:
+            model = int(coordinator.data.get("controller_model", 0))
+            self._attr_entity_registry_enabled_default = description.supported_fn(model)
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
             "name": entry.data["name"],

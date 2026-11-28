@@ -1,9 +1,11 @@
 """DataUpdateCoordinator for FFES Sauna."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
 import logging
-from typing import Any
+from threading import RLock
+from typing import Any, TypeVar
 
 try:
     from pymodbus.client import ModbusTcpClient
@@ -32,8 +34,11 @@ from .const import (
     REG_FROST_PROTECTION,
     REG_FROST_PROTECTION_STATUS,
     REG_HUMIDITY_ACTUAL,
+    REG_IN8_STATE,
     REG_INFRARED_MIX_STATUS,
+    REG_MODULE_FREE_HEAP_KB,
     REG_MODULE_SOFTWARE_VERSION,
+    REG_MODULE_UPTIME_MINUTES,
     REG_OUT1_STATE,
     REG_OUT2_STATE,
     REG_OUT3_STATE,
@@ -44,6 +49,7 @@ from .const import (
     REG_SAUNA_PROFILE,
     REG_SERVER_CONNECTION,
     REG_SESSION_TIME,
+    REG_TEMP2_ACTUAL,
     REG_TEMPERATURE_ACTUAL,
     REG_TEMPERATURE_SET,
     REG_VAPORIZER_HUMIDITY,
@@ -57,9 +63,16 @@ from .const import (
     STATUS_HEAT,
     STATUS_OFF,
     get_supported_profile_numbers,
+    hhmm_to_minutes,
 )
 
 _LOGGER = logging.getLogger(__name__)
+_ResultT = TypeVar("_ResultT")
+
+
+def _to_signed_int16(value: int) -> int:
+    """Convert an unsigned 16-bit Modbus register value to a signed int16."""
+    return value - 0x10000 if value >= 0x8000 else value
 
 # Detect pymodbus version to use correct parameter names
 # v3.0-3.9: uses slave= parameter
@@ -105,10 +118,11 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.port = port
         self.slave = slave
         self._client: ModbusTcpClient | None = None
-        self._connect()
+        self._io_lock = RLock()
+        self._stopping = False
 
     def _connect(self) -> None:
-        """Connect to the Modbus device."""
+        """Connect to the Modbus device. Caller must hold _io_lock."""
         try:
             # W pymodbus 3.6+ nie ma parametru slave w metodach read/write
             # Trzeba go przekazać każdorazowo lub użyć bez niego
@@ -118,17 +132,80 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 timeout=5,
             )
             # Connect to the device
-            self._client.connect()
-            _LOGGER.debug("Modbus client created and connected for %s:%s (slave=%s)", self.host, self.port, self.slave)
+            if not self._client.connect():
+                raise ModbusException(
+                    f"Cannot connect to FFES sauna at {self.host}:{self.port}"
+                )
+            _LOGGER.debug(
+                "Modbus client created and connected for %s:%s (slave=%s)",
+                self.host,
+                self.port,
+                self.slave,
+            )
         except Exception as err:
+            self._reset_client()
             _LOGGER.error("Error creating Modbus client: %s", err)
             raise
+
+    def _reset_client(self) -> None:
+        """Close and discard the current Modbus client. Caller must hold _io_lock."""
+        client, self._client = self._client, None
+        if client is not None:
+            try:
+                client.close()
+            except OSError as err:
+                _LOGGER.warning("Error closing FFES Modbus connection: %s", err)
+
+    def _execute_modbus(
+        self,
+        operation: Callable[..., _ResultT],
+        *args: Any,
+        retry_on_stale: bool = False,
+    ) -> _ResultT:
+        """Serialize Modbus I/O and recover cleanly from dropped TCP sockets.
+
+        When ``retry_on_stale`` is True (for idempotent reads) and the failure
+        happened on a pre-existing connection, close the dead socket, establish
+        one fresh connection, and retry once immediately to avoid transient
+        ``unavailable`` blips. Writes never set ``retry_on_stale`` because a
+        dropped write has ambiguous delivery semantics.
+        """
+        with self._io_lock:
+            if self._stopping:
+                raise ModbusException("FFES coordinator is shutting down")
+
+            had_existing_client = self._client is not None
+            try:
+                if self._client is None:
+                    self._connect()
+                return operation(*args)
+            except (OSError, ModbusException) as err:
+                self._reset_client()
+                if not retry_on_stale or not had_existing_client or self._stopping:
+                    raise
+
+                _LOGGER.warning(
+                    "Modbus read failed on existing connection (%s); "
+                    "reconnecting and retrying once",
+                    err,
+                )
+                try:
+                    self._connect()
+                    return operation(*args)
+                except (OSError, ModbusException):
+                    self._reset_client()
+                    raise
+
+    def _close_client(self) -> None:
+        """Wait for in-flight I/O before closing the connection."""
+        with self._io_lock:
+            self._reset_client()
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from Modbus device."""
         try:
             return await self.hass.async_add_executor_job(self._read_registers)
-        except ModbusException as err:
+        except (OSError, ModbusException) as err:
             raise UpdateFailed(f"Error communicating with device: {err}") from err
         except Exception as err:
             _LOGGER.error("Unexpected error reading Modbus registers: %s", err)
@@ -179,6 +256,10 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return [0] * count
 
     def _read_registers(self) -> dict[str, Any]:
+        """Read a complete snapshot, reconnecting once if an existing socket died."""
+        return self._execute_modbus(self._read_registers_connected, retry_on_stale=True)
+
+    def _read_registers_connected(self) -> dict[str, Any]:
         """Read all necessary registers from the device."""
         data = {}
 
@@ -214,18 +295,23 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("  REG[5] SESSION_TIME (registers[4]): %s", registers[4] if len(registers) > 4 else "N/A")
             _LOGGER.debug("  REG[20] CONTROLLER_STATUS (registers[19]): %s", registers[19] if len(registers) > 19 else "N/A")
 
-            # Parse temperature values
+            # Parse temperature values (TEMP1/TEMP2 are signed int16, range -20..+125 °C)
             data["temperature_set"] = registers[REG_TEMPERATURE_SET]
-            data["temperature_actual"] = registers[REG_TEMPERATURE_ACTUAL]
+            data["temperature_actual"] = _to_signed_int16(registers[REG_TEMPERATURE_ACTUAL])
+            data["temperature_2_actual"] = _to_signed_int16(registers[REG_TEMP2_ACTUAL])
             
             # Parse profile
             profile_num = registers[REG_SAUNA_PROFILE]
             data["profile"] = SAUNA_PROFILES.get(profile_num, "unknown")
             data["profile_number"] = profile_num
             
-            # Parse times
-            data["session_time"] = registers[REG_SESSION_TIME]
-            data["ventilation_time"] = registers[REG_VENTILATION_TIME]
+            # Parse times (FFES stores session & ventilation times as HHMM, e.g. 234 = 02:34 = 154 min)
+            session_time_raw = registers[REG_SESSION_TIME]
+            ventilation_time_raw = registers[REG_VENTILATION_TIME]
+            data["session_time_raw"] = session_time_raw
+            data["ventilation_time_raw"] = ventilation_time_raw
+            data["session_time"] = hhmm_to_minutes(session_time_raw)
+            data["ventilation_time"] = hhmm_to_minutes(ventilation_time_raw)
             
             # Parse aromatherapy and humidity
             data["aromatherapy"] = registers[REG_AROMA_SET_VALUE]
@@ -257,8 +343,10 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data["is_on"] = status_num == STATUS_HEAT
             data["is_heating"] = status_num == STATUS_HEAT
 
-            # Parse software version and model
+            # Parse software version, module telemetry (firmware 1.61+), and model
             data["software_version"] = registers[REG_MODULE_SOFTWARE_VERSION]
+            data["module_uptime_minutes"] = registers[REG_MODULE_UPTIME_MINUTES]
+            data["module_free_heap_kb"] = registers[REG_MODULE_FREE_HEAP_KB]
             data["controller_model"] = registers[REG_CONTROLLER_MODEL]
             data["supported_profile_numbers"] = get_supported_profile_numbers(
                 data["controller_model"]
@@ -276,6 +364,8 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 coil_result = self._client.read_coils(REGISTER_OFFSET, 56, slave=self.slave)
 
+            if isinstance(coil_result, ModbusException):
+                raise coil_result
             if coil_result.isError():
                 _LOGGER.warning("Error reading coils (this may be expected): %s", coil_result)
                 # If coils fail, just skip them - not all data will be available
@@ -298,6 +388,7 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data["out5_state"] = coils[REG_OUT5_STATE]
             data["out6_state"] = coils[REG_OUT6_STATE]
             data["out7_state"] = coils[REG_OUT7_STATE]
+            data["door_open"] = coils[REG_IN8_STATE]
 
             # Compatibility aliases used by entity platforms.
             data["wifi_connected"] = data["wifi_connection"]
@@ -307,13 +398,19 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("Successfully read registers: %s", data)
             return data
 
-        except ModbusException:
+        except (OSError, ModbusException):
             raise
         except Exception as err:
             _LOGGER.error("Error parsing Modbus data: %s", err)
             raise ModbusException(f"Error parsing Modbus data: {err}") from err
 
     def _write_register_sync(self, address: int, value: int) -> None:
+        """Send a register command once; discard the connection on transport failure."""
+        self._execute_modbus(
+            self._write_register_connected, address, value, retry_on_stale=False
+        )
+
+    def _write_register_connected(self, address: int, value: int) -> None:
         """Synchronously write a register.
 
         Args:
@@ -332,6 +429,12 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.debug("Wrote value %s to register %s (physical %s)", value, address, physical_addr)
 
     def _write_coil_sync(self, address: int, value: bool) -> None:
+        """Send a coil command once; discard the connection on transport failure."""
+        self._execute_modbus(
+            self._write_coil_connected, address, value, retry_on_stale=False
+        )
+
+    def _write_coil_connected(self, address: int, value: bool) -> None:
         """Synchronously write a coil.
 
         Args:
@@ -382,6 +485,7 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_shutdown(self) -> None:
         """Shutdown coordinator."""
-        if self._client:
-            await self.hass.async_add_executor_job(self._client.close)
-            _LOGGER.debug("Modbus client closed")
+        self._stopping = True
+        await super().async_shutdown()
+        await self.hass.async_add_executor_job(self._close_client)
+        _LOGGER.debug("Modbus client closed")

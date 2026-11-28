@@ -115,6 +115,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Automatically close, discard, and reconnect Modbus TCP clients after socket resets (`Errno 104`) or broken pipes (`Errno 32`), with a single immediate reconnect-and-retry for idempotent reads and zero replay for failed write commands
+- Serialize Modbus I/O with connection cleanup, defer initial connection out of `__init__` into executor-driven I/O, and call `super().async_shutdown()` during unload
+- Support Home Assistant 2026.11+ native climate temperature properties (`_attr_native_temperature_unit`, `native_current_temperature`, `native_target_temperature`) while staying backwards-compatible with older Home Assistant releases
+- Decode signed 16-bit temperatures (`TEMP1_ACTUAL_VALUE`, `TEMP2_ACTUAL_VALUE`) so sub-zero winter readings report negative °C instead of wrapping around `65535`
+- Fix `OptionsFlow` default `scan_interval` to read saved `options` before falling back to initial `data`
+- Allow `0` as the minimum value for `ventilation_time` and `cpir_g1..g4_power` numbers to match values reported by FFES controllers
+- Enforce Off/Standby status guard and raise `HomeAssistantError` when changing profiles via `select` entity
+- Fix `session_time` and `ventilation_time` encoding/decoding between minutes and FFES `HHMM` format (`02:34` = `234` = `154 min`, max `1200 min` / `20:00`)
+
+### Added
+- Expose door/safety sensor (`IN8_STATE` / `COIL[18]`) as `binary_sensor.<name>_door`
+- Expose AUX output (`OUT2_STATE` / `COIL[5]`) as `switch.<name>_aux`
+- Expose FFES 1.61+ diagnostic module uptime (`REG[39]`) and free memory (`REG[40]`) sensors
+- Disable unsupported Aroma/Ventilation/CPIR/Humidity entities by default based on controller model bitmask (`REG[50]`)
+
 ### Planned Features
 - Auto-discovery support
 - Session history tracking
