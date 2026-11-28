@@ -34,8 +34,11 @@ from .const import (
     REG_FROST_PROTECTION,
     REG_FROST_PROTECTION_STATUS,
     REG_HUMIDITY_ACTUAL,
+    REG_IN8_STATE,
     REG_INFRARED_MIX_STATUS,
+    REG_MODULE_FREE_HEAP_KB,
     REG_MODULE_SOFTWARE_VERSION,
+    REG_MODULE_UPTIME_MINUTES,
     REG_OUT1_STATE,
     REG_OUT2_STATE,
     REG_OUT3_STATE,
@@ -60,6 +63,7 @@ from .const import (
     STATUS_HEAT,
     STATUS_OFF,
     get_supported_profile_numbers,
+    hhmm_to_minutes,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -301,9 +305,13 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data["profile"] = SAUNA_PROFILES.get(profile_num, "unknown")
             data["profile_number"] = profile_num
             
-            # Parse times
-            data["session_time"] = registers[REG_SESSION_TIME]
-            data["ventilation_time"] = registers[REG_VENTILATION_TIME]
+            # Parse times (FFES stores session & ventilation times as HHMM, e.g. 234 = 02:34 = 154 min)
+            session_time_raw = registers[REG_SESSION_TIME]
+            ventilation_time_raw = registers[REG_VENTILATION_TIME]
+            data["session_time_raw"] = session_time_raw
+            data["ventilation_time_raw"] = ventilation_time_raw
+            data["session_time"] = hhmm_to_minutes(session_time_raw)
+            data["ventilation_time"] = hhmm_to_minutes(ventilation_time_raw)
             
             # Parse aromatherapy and humidity
             data["aromatherapy"] = registers[REG_AROMA_SET_VALUE]
@@ -335,8 +343,10 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data["is_on"] = status_num == STATUS_HEAT
             data["is_heating"] = status_num == STATUS_HEAT
 
-            # Parse software version and model
+            # Parse software version, module telemetry (firmware 1.61+), and model
             data["software_version"] = registers[REG_MODULE_SOFTWARE_VERSION]
+            data["module_uptime_minutes"] = registers[REG_MODULE_UPTIME_MINUTES]
+            data["module_free_heap_kb"] = registers[REG_MODULE_FREE_HEAP_KB]
             data["controller_model"] = registers[REG_CONTROLLER_MODEL]
             data["supported_profile_numbers"] = get_supported_profile_numbers(
                 data["controller_model"]
@@ -378,6 +388,7 @@ class FFESSaunaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data["out5_state"] = coils[REG_OUT5_STATE]
             data["out6_state"] = coils[REG_OUT6_STATE]
             data["out7_state"] = coils[REG_OUT7_STATE]
+            data["door_open"] = coils[REG_IN8_STATE]
 
             # Compatibility aliases used by entity platforms.
             data["wifi_connected"] = data["wifi_connection"]

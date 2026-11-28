@@ -36,6 +36,12 @@ BINARY_SENSORS: tuple[FFESSaunaBinarySensorDescription, ...] = (
         is_on_fn=lambda data: data.get("has_error", False),
     ),
     FFESSaunaBinarySensorDescription(
+        key="door",
+        name="Door",
+        device_class=BinarySensorDeviceClass.DOOR,
+        is_on_fn=lambda data: data.get("door_open", False),
+    ),
+    FFESSaunaBinarySensorDescription(
         key="heating",
         name="Heating",
         device_class=BinarySensorDeviceClass.HEAT,

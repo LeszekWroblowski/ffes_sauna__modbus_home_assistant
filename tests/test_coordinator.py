@@ -108,12 +108,19 @@ class _ModbusHandler(socketserver.BaseRequestHandler):
                     values[const.REG_TEMP2_ACTUAL] = self.server.temp2_raw
                     values[const.REG_TEMPERATURE_SET] = 80
                     values[const.REG_SAUNA_PROFILE] = 2
+                    values[const.REG_SESSION_TIME] = 234  # 02:34 = 154 min
+                    values[const.REG_VENTILATION_TIME] = 15  # 00:15 = 15 min
+                    values[const.REG_MODULE_UPTIME_MINUTES] = 4758
+                    values[const.REG_MODULE_FREE_HEAP_KB] = 158
                     values[const.REG_CONTROLLER_MODEL] = 2
                     payload = struct.pack(">BB", function, count * 2)
                     payload += struct.pack(">" + "H" * count, *values)
                 elif function == 1:
                     nbytes = (count + 7) // 8
-                    payload = bytes([function, nbytes]) + bytes(nbytes)
+                    coil_bytes = bytearray(nbytes)
+                    if self.server.door_open:
+                        coil_bytes[const.REG_IN8_STATE // 8] |= 1 << (const.REG_IN8_STATE % 8)
+                    payload = bytes([function, nbytes]) + bytes(coil_bytes)
                 else:
                     self.server.write_attempts += 1
                     raise AssertionError("Test peer rejects write requests")
@@ -154,6 +161,7 @@ class CoordinatorRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.server.drop_next_request = False
         self.server.temp1_raw = 22
         self.server.temp2_raw = 20
+        self.server.door_open = False
         self.coordinator = coordinator_module.FFESSaunaCoordinator(
             HassStub(),
             "127.0.0.1",
@@ -184,6 +192,21 @@ class CoordinatorRecoveryTests(unittest.IsolatedAsyncioTestCase):
         data = await self.coordinator._async_update_data()
         self.assertEqual(data["temperature_actual"], -1)
         self.assertEqual(data["temperature_2_actual"], -20)
+
+    async def test_hhmm_times_door_and_module_telemetry_decoded(self) -> None:
+        self.server.door_open = True
+        data = await self.coordinator._async_update_data()
+        self.assertEqual(data["session_time_raw"], 234)
+        self.assertEqual(data["session_time"], 154)
+        self.assertEqual(data["ventilation_time"], 15)
+        self.assertTrue(data["door_open"])
+        self.assertEqual(data["module_uptime_minutes"], 4758)
+        self.assertEqual(data["module_free_heap_kb"], 158)
+        self.assertEqual(const.minutes_to_hhmm(60), 100)
+        self.assertEqual(const.minutes_to_hhmm(90), 130)
+        self.assertEqual(const.minutes_to_hhmm(154), 234)
+        self.assertEqual(const.minutes_to_hhmm(1200), 2000)
+        self.assertEqual(const.hhmm_to_minutes(2000), 1200)
 
     async def test_broken_pipe_reconnects_immediately_on_read(self) -> None:
         await self._read_snapshot()

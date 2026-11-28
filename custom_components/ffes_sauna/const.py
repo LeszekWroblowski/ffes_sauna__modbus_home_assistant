@@ -28,6 +28,7 @@ REG_OUT4_STATE: Final = 6  # REG[7]
 REG_OUT5_STATE: Final = 7  # REG[8]
 REG_OUT6_STATE: Final = 8  # REG[9]
 REG_OUT7_STATE: Final = 9  # REG[10]
+REG_IN8_STATE: Final = 17  # REG[18] (SG-SD door/safety sensor)
 REG_WIFI_CONNECTION: Final = 39  # REG[40]
 REG_SERVER_CONNECTION: Final = 40  # REG[41]
 REG_PAIRING_MODE: Final = 41  # REG[42]
@@ -59,8 +60,13 @@ REG_CPIR_G1_POWER: Final = 25  # REG[26]
 REG_CPIR_G2_POWER: Final = 26  # REG[27]
 REG_CPIR_G3_POWER: Final = 27  # REG[28]
 REG_CPIR_G4_POWER: Final = 28  # REG[29]
+REG_TEMP1_PRECISE_X10: Final = 37  # REG[38] (actualTempX10 in firmware 1.61+)
+REG_MODULE_UPTIME_MINUTES: Final = 38  # REG[39] (ESP32 uptime in minutes, firmware 1.61+)
+REG_MODULE_FREE_HEAP_KB: Final = 39  # REG[40] (ESP32 free heap in KiB, firmware 1.61+)
 REG_MODULE_SOFTWARE_VERSION: Final = 48  # REG[49]
 REG_CONTROLLER_MODEL: Final = 49  # REG[50]
+
+MAX_SESSION_MINUTES: Final = 1200  # 20:00 max in FFES HHMM format
 
 # Sauna Profiles
 PROFILE_INFRARED: Final = 1
@@ -192,3 +198,20 @@ def get_supported_profile_numbers(controller_model: int) -> list[int]:
         supported_profiles.append(PROFILE_INFRARED_MIX)
 
     return supported_profiles
+
+
+def hhmm_to_minutes(raw: int) -> int:
+    """Convert FFES HHMM register value (e.g. 234 -> 02:34) to total minutes."""
+    if raw <= 0:
+        return 0
+    hours, minutes = divmod(raw, 100)
+    if minutes >= 60:
+        return raw
+    return hours * 60 + minutes
+
+
+def minutes_to_hhmm(total_minutes: int) -> int:
+    """Convert total minutes (0..1200) to FFES HHMM register value (0000..2000)."""
+    clamped = max(0, min(MAX_SESSION_MINUTES, int(total_minutes)))
+    hours, minutes = divmod(clamped, 60)
+    return hours * 100 + minutes

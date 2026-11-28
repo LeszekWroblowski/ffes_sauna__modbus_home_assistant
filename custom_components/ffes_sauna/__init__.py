@@ -29,6 +29,7 @@ from .const import (
     DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SLAVE,
+    MAX_SESSION_MINUTES,
     PROFILE_VENTILATION,
     PROFILE_NAME_TO_NUMBER,
     REG_CONTROLLER_STATUS,
@@ -43,6 +44,7 @@ from .const import (
     STATUS_OFF,
     STATUS_STBY,
     STATUS_VENT,
+    minutes_to_hhmm,
 )
 from .coordinator import FFESSaunaCoordinator
 
@@ -131,7 +133,7 @@ async def _async_handle_start_session(hass: HomeAssistant, call: ServiceCall) ->
 
         await coordinator.async_write_register(REG_SAUNA_PROFILE, profile)
         await coordinator.async_write_register(REG_TEMPERATURE_SET, temperature)
-        await coordinator.async_write_register(REG_SESSION_TIME, duration)
+        await coordinator.async_write_register(REG_SESSION_TIME, minutes_to_hhmm(duration))
         await coordinator.async_write_register(
             REG_CONTROLLER_STATUS,
             STATUS_VENT if profile == PROFILE_VENTILATION else STATUS_HEAT,
@@ -196,7 +198,7 @@ async def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional(ATTR_ENTITY_ID): vol.Any(str, [str]),
                 vol.Required(ATTR_PROFILE): vol.All(vol.Coerce(int), vol.Range(min=1, max=7)),
                 vol.Required(ATTR_TEMPERATURE): vol.Coerce(int),
-                vol.Required(ATTR_DURATION): vol.All(vol.Coerce(int), vol.Range(min=1, max=2000)),
+                vol.Required(ATTR_DURATION): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_SESSION_MINUTES)),
                 vol.Optional(ATTR_HUMIDITY): vol.All(vol.Coerce(int), vol.Range(min=0, max=100)),
             }
         ),
