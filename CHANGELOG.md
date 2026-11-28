@@ -115,6 +115,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Automatically close, discard, and reconnect Modbus TCP clients after socket resets (`Errno 104`) or broken pipes (`Errno 32`), with a single immediate reconnect-and-retry for idempotent reads and zero replay for failed write commands
+- Serialize Modbus I/O with connection cleanup, defer initial connection out of `__init__` into executor-driven I/O, and call `super().async_shutdown()` during unload
+- Support Home Assistant 2026.11+ native climate temperature properties (`_attr_native_temperature_unit`, `native_current_temperature`, `native_target_temperature`) while staying backwards-compatible with older Home Assistant releases
+
 ### Planned Features
 - Auto-discovery support
 - Session history tracking

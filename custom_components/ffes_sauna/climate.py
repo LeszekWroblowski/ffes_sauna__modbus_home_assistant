@@ -28,6 +28,7 @@ from .const import (
 from .coordinator import FFESSaunaCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+_SUPPORTS_NATIVE_CLIMATE_PROPS = hasattr(ClimateEntity, "native_temperature_unit")
 
 
 async def async_setup_entry(
@@ -46,11 +47,35 @@ class FFESSaunaClimate(CoordinatorEntity[FFESSaunaCoordinator], ClimateEntity):
 
     _attr_has_entity_name = True
     _attr_name = "Thermostat"
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.TURN_OFF | ClimateEntityFeature.TURN_ON
     )
+
+    if _SUPPORTS_NATIVE_CLIMATE_PROPS:
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+
+        @property
+        def native_current_temperature(self) -> float | None:
+            """Return the current temperature."""
+            return self.coordinator.data.get("temperature_actual")
+
+        @property
+        def native_target_temperature(self) -> float | None:
+            """Return the target temperature."""
+            return self.coordinator.data.get("temperature_set")
+    else:
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
+
+        @property
+        def current_temperature(self) -> float | None:
+            """Return the current temperature."""
+            return self.coordinator.data.get("temperature_actual")
+
+        @property
+        def target_temperature(self) -> float | None:
+            """Return the target temperature."""
+            return self.coordinator.data.get("temperature_set")
 
     def __init__(
         self,
@@ -67,16 +92,6 @@ class FFESSaunaClimate(CoordinatorEntity[FFESSaunaCoordinator], ClimateEntity):
             "model": "Sauna Controller",
             "sw_version": str(coordinator.data.get("software_version", "Unknown")),
         }
-
-    @property
-    def current_temperature(self) -> float | None:
-        """Return the current temperature."""
-        return self.coordinator.data.get("temperature_actual")
-
-    @property
-    def target_temperature(self) -> float | None:
-        """Return the target temperature."""
-        return self.coordinator.data.get("temperature_set")
 
     @property
     def hvac_mode(self) -> HVACMode:
